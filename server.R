@@ -89,7 +89,18 @@ server <- function(input, output, session) {
     req(active_users())
     active_users() %>%
       filter(!is.na(school), public_items_owned_number_of_owned_items >= 10) %>%
-      select(school, author_name, public_items_owned_number_of_owned_items) %>%
+      mutate(
+        profile_url = paste0(
+          "https://repository.lboro.ac.uk/authors/",
+          str_replace_all(str_squish(author_name), " ", "_"), "/",
+          user_id
+        ),
+        author_link = paste0(
+          "<a href='", profile_url, "' target='_blank' rel='noopener'>",
+          htmltools::htmlEscape(author_name), "</a>"
+        )
+      ) %>%
+      select(school, author_link, public_items_owned_number_of_owned_items) %>%
       arrange(school, desc(public_items_owned_number_of_owned_items))
   })
   
@@ -128,8 +139,9 @@ server <- function(input, output, session) {
   
   output$tbl_users_10plus <- renderDT({
     users_10plus() %>%
-      rename(School = school, Name = author_name,
+      rename(School = school, Name = author_link,
              `Public items owned` = public_items_owned_number_of_owned_items) %>%
-      datatable(rownames = FALSE, options = list(pageLength = 25))
+      datatable(rownames = FALSE, escape = FALSE,
+                options = list(pageLength = 25))
   })
 }
