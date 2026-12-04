@@ -20,7 +20,8 @@ ui <- fluidPage(
     sidebarPanel(
       fileInput("csv", "Upload CSV", accept = ".csv"),
       hr(),
-      p("Once uploaded, use the tabs to explore the data.")
+      p("Once uploaded, use the tabs to explore the data."),
+      actionButton("run_search", "Count supplementary data items")
     ),
     
     mainPanel(

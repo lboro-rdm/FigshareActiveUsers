@@ -2,6 +2,7 @@ library(shiny)
 library(tidyverse)
 library(janitor)
 library(DT)
+library(httr2)
 
 # ── School mapping ────────────────────────────────────────────────────────────
 assign_school <- function(group) {
@@ -43,6 +44,30 @@ assign_school <- function(group) {
     
     TRUE ~ NA_character_
   )
+}
+
+fetch_data_items <- function(author_name, page_size = 100) {
+  out <- list()
+  page <- 1
+  repeat {
+    res <- request("https://api.figshare.com/v2/articles/search") %>%
+      req_body_json(list(
+        search_for = paste0(':author: "', author_name, '"'),
+        item_type  = 3,                 # 3 = Dataset
+        page       = page,
+        page_size  = page_size
+      )) %>%
+      req_retry(max_tries = 3) %>%
+      req_perform() %>%
+      resp_body_json(simplifyVector = TRUE)
+    
+    if (length(res) == 0) break
+    out[[page]] <- as_tibble(res[, c("id", "title")])
+    if (nrow(res) < page_size) break
+    page <- page + 1
+    Sys.sleep(0.2)
+  }
+  bind_rows(out)
 }
 
 # ── Server ────────────────────────────────────────────────────────────────────
@@ -90,18 +115,42 @@ server <- function(input, output, session) {
     active_users() %>%
       filter(!is.na(school), public_items_owned_number_of_owned_items >= 10) %>%
       mutate(
+        user_id = as.character(user_id),
         profile_url = paste0(
           "https://repository.lboro.ac.uk/authors/",
-          str_replace_all(str_squish(author_name), " ", "_"), "/",
-          user_id
+          str_replace_all(str_squish(author_name), " ", "_"), "/", user_id
         ),
         author_link = paste0(
           "<a href='", profile_url, "' target='_blank' rel='noopener'>",
           htmltools::htmlEscape(author_name), "</a>"
         )
-      ) %>%
-      select(school, author_link, public_items_owned_number_of_owned_items) %>%
-      arrange(school, desc(public_items_owned_number_of_owned_items))
+      )
+  })
+  
+  supp_counts <- eventReactive(input$run_search, {
+    users <- users_10plus()
+    withProgress(message = "Searching repository...", value = 0, {
+      map2_dfr(users$user_id, users$author_name, function(id, name) {
+        incProgress(1 / nrow(users), detail = name)
+        items <- tryCatch(fetch_data_items(str_squish(name)),
+                          error = function(e) NULL)
+        tibble(
+          user_id     = id,
+          n_data      = if (is.null(items)) NA_integer_ else nrow(items),
+          n_supp_data = if (is.null(items)) NA_integer_ else
+            sum(str_detect(items$title, regex("^\\s*Supplementary", ignore_case = TRUE)))
+        )
+      })
+    })
+  })
+  
+  users_10plus_final <- reactive({
+    base <- users_10plus()
+    if (input$run_search == 0) {
+      base %>% mutate(n_data = NA_integer_, n_supp_data = NA_integer_)
+    } else {
+      left_join(base, supp_counts(), by = "user_id")
+    }
   })
   
   # ── Render tabs only after upload ─────────────────────────────────────────
@@ -138,10 +187,18 @@ server <- function(input, output, session) {
   })
   
   output$tbl_users_10plus <- renderDT({
-    users_10plus() %>%
+    users_10plus_final() %>%
+      mutate(
+        items_excl_supp = public_items_owned_number_of_owned_items - n_supp_data
+      ) %>%
+      select(school, author_link, public_items_owned_number_of_owned_items,
+             n_data, n_supp_data, items_excl_supp) %>%
+      arrange(school, desc(n_supp_data)) %>%
       rename(School = school, Name = author_link,
-             `Public items owned` = public_items_owned_number_of_owned_items) %>%
-      datatable(rownames = FALSE, escape = FALSE,
-                options = list(pageLength = 25))
+             `Public items owned` = public_items_owned_number_of_owned_items,
+             `Data items` = n_data,
+             `Supplementary data items` = n_supp_data,
+             `Public items excl. supplementary` = items_excl_supp) %>%
+      datatable(rownames = FALSE, escape = FALSE, options = list(pageLength = 25))
   })
 }
